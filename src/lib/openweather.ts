@@ -19,6 +19,9 @@ import type {
 /* -------------------------------------------------------------------------- */
 
 const OPENWEATHER_BASE_URL = "https://api.openweathermap.org";
+const NOMINATIM_BASE_URL = "https://nominatim.openstreetmap.org";
+const NOMINATIM_USER_AGENT = "CakrawalaWeatherApp/1.0 (https://cakrawala-web.vercel.app)";
+const NOMINATIM_TIMEOUT_MS = 6_000;
 
 /** Cache data cuaca 5 menit (hemat kuota free tier 60 req/menit). */
 export const WEATHER_REVALIDATE_SECONDS = 300;
@@ -548,8 +551,137 @@ function normalizeOneCall(
 /*                                  Public API                                */
 /* -------------------------------------------------------------------------- */
 
-/** Pencarian kota berdasarkan nama (Geocoding API `/geo/1.0/direct`). */
+interface NominatimAddress {
+  village?: string;
+  hamlet?: string;
+  neighbourhood?: string;
+  suburb?: string;
+  quarter?: string;
+  city_district?: string;
+  district?: string;
+  municipality?: string;
+  town?: string;
+  city?: string;
+  county?: string;
+  state_district?: string;
+  state?: string;
+  region?: string;
+  country_code?: string;
+}
+
+interface NominatimItem {
+  lat: string;
+  lon: string;
+  name?: string;
+  display_name?: string;
+  address?: NominatimAddress;
+  error?: string;
+}
+
+function nominatimToGeoLocation(item: NominatimItem, exactCoords?: { lat: number; lon: number }): GeoLocation | null {
+  const lat = exactCoords ? exactCoords.lat : Number(item.lat);
+  const lon = exactCoords ? exactCoords.lon : Number(item.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+
+  const addr = item.address ?? {};
+  // Prioritaskan nama spesifik (kelurahan/desa/kecamatan/suburb) sebelum kota besar
+  const primaryName =
+    item.name?.trim() ||
+    addr.village ||
+    addr.suburb ||
+    addr.city_district ||
+    addr.district ||
+    addr.municipality ||
+    addr.town ||
+    addr.city ||
+    addr.county ||
+    addr.state ||
+    item.display_name?.split(",")[0]?.trim();
+
+  if (!primaryName) return null;
+
+  // Bangun konteks wilayah (mis. "Kabupaten Bandung, Jawa Barat") tanpa duplikasi nama utama
+  const contextCandidates = [
+    addr.suburb,
+    addr.city_district,
+    addr.district,
+    addr.municipality,
+    addr.city ?? addr.town ?? addr.county,
+    addr.state,
+  ];
+  const contextParts: string[] = [];
+  const lowerPrimary = primaryName.toLowerCase();
+  for (const part of contextCandidates) {
+    const clean = part?.trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (lower === lowerPrimary) continue;
+    if (contextParts.some((existing) => existing.toLowerCase() === lower)) continue;
+    contextParts.push(clean);
+    if (contextParts.length >= 2) break;
+  }
+
+  const country = addr.country_code ? addr.country_code.toUpperCase() : "";
+  const state = contextParts.length > 0 ? contextParts.join(", ") : undefined;
+
+  return {
+    name: primaryName,
+    ...(state ? { state } : {}),
+    country,
+    lat,
+    lon,
+  };
+}
+
+async function nominatimFetch<T>(path: string, params: QueryParams): Promise<T | null> {
+  const url = new URL(path, NOMINATIM_BASE_URL);
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), NOMINATIM_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(url.toString(), {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": NOMINATIM_USER_AGENT,
+        "Accept-Language": "id,en;q=0.8",
+        Accept: "application/json",
+      },
+      next: { revalidate: GEOCODE_REVALIDATE_SECONDS },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Pencarian lokasi spesifik (kota, kecamatan, kelurahan, daerah) menggunakan
+ * OpenStreetMap Nominatim (gratis, tanpa API key) dengan fallback ke OpenWeatherMap.
+ */
 export async function searchCities(query: string, limit = 5): Promise<GeoLocation[]> {
+  const nominatimItems = await nominatimFetch<NominatimItem[]>("/search", {
+    q: query,
+    format: "jsonv2",
+    addressdetails: 1,
+    limit: Math.min(limit + 3, 10),
+  });
+
+  if (Array.isArray(nominatimItems) && nominatimItems.length > 0) {
+    const mapped = nominatimItems
+      .map((item) => nominatimToGeoLocation(item))
+      .filter((loc): loc is GeoLocation => loc !== null);
+    const deduped = dedupeLocations(mapped).slice(0, limit);
+    if (deduped.length > 0) return deduped;
+  }
+
+  // Fallback ke OpenWeatherMap Geocoding jika Nominatim tidak mengembalikan hasil
   const items = await owFetch<OwmGeoItem[]>(
     "/geo/1.0/direct",
     { q: query, limit },
@@ -558,8 +690,24 @@ export async function searchCities(query: string, limit = 5): Promise<GeoLocatio
   return dedupeLocations(items.map(toGeoLocation));
 }
 
-/** Reverse geocoding koordinat → lokasi (`/geo/1.0/reverse`). `null` jika tidak ada hasil. */
+/**
+ * Reverse geocoding presisi tinggi (hingga tingkat kecamatan/kelurahan) menggunakan
+ * OpenStreetMap Nominatim (`zoom=14`) dengan fallback ke OpenWeatherMap.
+ */
 export async function reverseGeocode(lat: number, lon: number): Promise<GeoLocation | null> {
+  const nominatimItem = await nominatimFetch<NominatimItem>("/reverse", {
+    lat,
+    lon,
+    format: "jsonv2",
+    addressdetails: 1,
+    zoom: 14,
+  });
+
+  if (nominatimItem && !nominatimItem.error) {
+    const loc = nominatimToGeoLocation(nominatimItem, { lat, lon });
+    if (loc) return loc;
+  }
+
   const items = await owFetch<OwmGeoItem[]>(
     "/geo/1.0/reverse",
     { lat, lon, limit: 1 },

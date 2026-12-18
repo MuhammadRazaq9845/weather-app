@@ -150,8 +150,8 @@ export function SearchBar({
             onChange={(e) => handleQueryChange(e.target.value)}
             onFocus={() => setIsOpen(true)}
             onKeyDown={handleKeyDown}
-            placeholder="Cari kota (mis. Bandung, Tokyo, London)..."
-            aria-label="Cari nama kota"
+            placeholder="Cari kota, kecamatan, atau daerah (mis. Bojongsoang, Tokyo)..."
+            aria-label="Cari nama kota, kecamatan, atau daerah"
             aria-autocomplete="list"
             aria-expanded={showDropdown}
             aria-controls={listboxId}
@@ -189,13 +189,13 @@ export function SearchBar({
             {isSearching && results.length === 0 ? (
               <div className={`flex items-center gap-2 px-4 py-3.5 text-sm ${subText}`}>
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                Mencari kota...
+                Mencari lokasi...
               </div>
             ) : searchError ? (
               <div className="px-4 py-3.5 text-sm text-rose-400">{searchError}</div>
             ) : results.length === 0 ? (
               <div className={`px-4 py-3.5 text-sm ${subText}`}>
-                Kota &ldquo;{trimmed}&rdquo; tidak ditemukan.
+                Lokasi &ldquo;{trimmed}&rdquo; tidak ditemukan.
               </div>
             ) : (
               <ul className="py-1">

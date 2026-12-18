@@ -66,7 +66,7 @@ export function WeatherMapInner({
     const { lat: initLat, lon: initLon } = initialCoordsRef.current;
     const map = L.map(container, {
       center: [initLat, initLon],
-      zoom: 7,
+      zoom: 10,
       minZoom: 2,
       maxZoom: 16,
       zoomControl: true,
@@ -150,7 +150,7 @@ export function WeatherMapInner({
     }
 
     if (hasMountedCoordsRef.current) {
-      const targetZoom = Math.max(map.getZoom(), 7);
+      const targetZoom = Math.max(map.getZoom(), 10);
       map.flyTo([lat, lon], targetZoom, { duration: 1.0 });
     } else {
       hasMountedCoordsRef.current = true;
